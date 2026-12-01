@@ -38,6 +38,11 @@ DEFAULT_MAX_ATTEMPTS = 1
 DEFAULT_ELIGIBLE_STATUSES = ("C", "A")
 DEFAULT_MAX_AGE_MINUTES = 120
 DEFAULT_MAX_PER_RUN = 50
+# SE-page leads (direct / team_pool departments, still with their own agent)
+# are never moved: the same agent is nudged instead.
+DEFAULT_SE_FIRST_NUDGE_MINUTES = 30
+DEFAULT_SE_NUDGE_INTERVAL_MINUTES = 10
+DEFAULT_SE_MAX_NUDGES = 3
 
 FIELDS = (
     "enabled",
@@ -48,10 +53,16 @@ FIELDS = (
     "max_per_run",
     "active_from",
     "active_to",
+    "se_first_nudge_minutes",
+    "se_nudge_interval_minutes",
+    "se_max_nudges",
+    "reminder_tag_id",
 )
 # Optional office-hours window ("HH:MM", Asia/Manila). Both unset = no restriction.
-# An explicit null in the Firestore doc means "cleared" (not "use the env var").
 WINDOW_FIELDS = ("active_from", "active_to")
+# Fields that may be null. An explicit null in the Firestore doc means
+# "cleared" (not "use the env var"), and PATCH accepts null to clear them.
+NULLABLE_FIELDS = WINDOW_FIELDS + ("reminder_tag_id",)
 
 # NotFoundError is re-exported so routes can map every admin error the same way.
 __all__ = [
@@ -76,6 +87,10 @@ class ReassignSettings:
     max_per_run: int = DEFAULT_MAX_PER_RUN
     active_from: Optional[str] = None
     active_to: Optional[str] = None
+    se_first_nudge_minutes: int = DEFAULT_SE_FIRST_NUDGE_MINUTES
+    se_nudge_interval_minutes: int = DEFAULT_SE_NUDGE_INTERVAL_MINUTES
+    se_max_nudges: int = DEFAULT_SE_MAX_NUDGES
+    reminder_tag_id: Optional[str] = None
     # Where each field's value came from: "firestore" | "env" | "default".
     sources: Dict[str, str] = field(default_factory=dict, compare=False)
 
@@ -155,6 +170,16 @@ def _to_time(value: Optional[str]) -> Optional[dt_time]:
     return dt_time(int(hours), int(minutes))
 
 
+def _parse_tag_id(value: Any) -> Optional[str]:
+    """LiveAgent tag id, e.g. "7xd8"."""
+    if not isinstance(value, str):
+        return None
+    tag = value.strip()
+    if not tag or len(tag) > 64 or not all(ch.isalnum() or ch in "_-" for ch in tag):
+        return None
+    return tag
+
+
 def _parse_statuses(value: Any) -> Optional[Tuple[str, ...]]:
     if isinstance(value, str):
         items = value.split(",")
@@ -175,6 +200,10 @@ _PARSERS = {
     "max_per_run": lambda v: _parse_int(v, minimum=1),
     "active_from": _parse_hhmm,
     "active_to": _parse_hhmm,
+    "se_first_nudge_minutes": lambda v: _parse_int(v, minimum=1),
+    "se_nudge_interval_minutes": lambda v: _parse_int(v, minimum=1),
+    "se_max_nudges": lambda v: _parse_int(v, minimum=0),
+    "reminder_tag_id": _parse_tag_id,
 }
 
 _ENV_NAMES = {
@@ -186,6 +215,10 @@ _ENV_NAMES = {
     "max_per_run": "REASSIGN_MAX_PER_RUN",
     "active_from": "REASSIGN_ACTIVE_FROM",
     "active_to": "REASSIGN_ACTIVE_TO",
+    "se_first_nudge_minutes": "REASSIGN_SE_FIRST_NUDGE_MINUTES",
+    "se_nudge_interval_minutes": "REASSIGN_SE_NUDGE_INTERVAL_MINUTES",
+    "se_max_nudges": "REASSIGN_SE_MAX_NUDGES",
+    "reminder_tag_id": "REASSIGN_REMINDER_TAG_ID",
 }
 
 _DEFAULTS = {
@@ -197,6 +230,10 @@ _DEFAULTS = {
     "max_per_run": DEFAULT_MAX_PER_RUN,
     "active_from": None,
     "active_to": None,
+    "se_first_nudge_minutes": DEFAULT_SE_FIRST_NUDGE_MINUTES,
+    "se_nudge_interval_minutes": DEFAULT_SE_NUDGE_INTERVAL_MINUTES,
+    "se_max_nudges": DEFAULT_SE_MAX_NUDGES,
+    "reminder_tag_id": None,
 }
 
 
@@ -205,7 +242,7 @@ def _resolve(doc: Optional[Dict[str, Any]]) -> ReassignSettings:
     sources: Dict[str, str] = {}
     for name in FIELDS:
         parser = _PARSERS[name]
-        if name in WINDOW_FIELDS and doc is not None and name in doc and doc.get(name) is None:
+        if name in NULLABLE_FIELDS and doc is not None and name in doc and doc.get(name) is None:
             values[name], sources[name] = None, "firestore"  # explicitly cleared
             continue
         if doc is not None and name in doc:
@@ -313,8 +350,8 @@ def _validate_changes(changes: Dict[str, Any]) -> Dict[str, Any]:
         raise ValidationError(f"Unknown reassign setting(s): {', '.join(sorted(unknown))}")
     cleaned: Dict[str, Any] = {}
     for name, value in changes.items():
-        if name in WINDOW_FIELDS and value is None:
-            cleaned[name] = None  # clear the window bound
+        if name in NULLABLE_FIELDS and value is None:
+            cleaned[name] = None  # clear it
             continue
         parsed = _PARSERS[name](value)
         if parsed is None:
@@ -362,6 +399,15 @@ def update_settings(
             raise ValidationError("active_from and active_to must be set (or cleared) together")
         if merged["active_from"] is not None and merged["active_from"] == merged["active_to"]:
             raise ValidationError("active_from and active_to must differ")
+        if merged["se_max_nudges"] > 0:
+            last_nudge_at = merged["se_first_nudge_minutes"] + merged["se_nudge_interval_minutes"] * (
+                merged["se_max_nudges"] - 1
+            )
+            if merged["max_age_minutes"] < last_nudge_at:
+                raise ValidationError(
+                    f"max_age_minutes must be >= {last_nudge_at} to cover the SE nudge schedule "
+                    "(se_first_nudge_minutes + se_nudge_interval_minutes * (se_max_nudges - 1))"
+                )
 
         now_iso = datetime.now(timezone.utc).isoformat()
         updated = {

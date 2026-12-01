@@ -21,6 +21,10 @@ class ReassignSettingsView(BaseModel):
     max_per_run: int
     active_from: Optional[str] = None
     active_to: Optional[str] = None
+    se_first_nudge_minutes: int
+    se_nudge_interval_minutes: int
+    se_max_nudges: int
+    reminder_tag_id: Optional[str] = None
 
 
 class ReassignConfigResponse(BaseModel):
@@ -45,6 +49,11 @@ class ReassignUpdateRequest(BaseModel):
     # Office hours, Asia/Manila "HH:MM". Set both, or send both as null to clear.
     active_from: Optional[str] = Field(None, description='e.g. "09:00"; null clears')
     active_to: Optional[str] = Field(None, description='e.g. "18:00"; null clears')
+    # SE-page leads: nudge the same agent instead of reassigning.
+    se_first_nudge_minutes: Optional[int] = Field(None, ge=1, le=1440)
+    se_nudge_interval_minutes: Optional[int] = Field(None, ge=1, le=1440)
+    se_max_nudges: Optional[int] = Field(None, ge=0, le=10)
+    reminder_tag_id: Optional[str] = Field(None, description='LiveAgent tag id, e.g. "7xd8"; null clears')
 
 
 class ReassignMutationResponse(BaseModel):
@@ -66,12 +75,12 @@ def patch_reassign_settings(
     changes: Dict[str, Any] = req.model_dump(
         exclude_unset=True, exclude={"expected_version", "change_reason"}
     )
-    # null means "leave unchanged" - except for the window bounds, where an
-    # explicit null clears the restriction.
+    # null means "leave unchanged" - except for nullable fields (window bounds,
+    # reminder tag), where an explicit null clears the value.
     changes = {
         key: value
         for key, value in changes.items()
-        if value is not None or key in reassign_settings.WINDOW_FIELDS
+        if value is not None or key in reassign_settings.NULLABLE_FIELDS
     }
     try:
         config = reassign_settings.update_settings(

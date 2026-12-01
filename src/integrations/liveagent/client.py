@@ -41,6 +41,19 @@ class LiveAgentClient:
         resp.raise_for_status()
         return LiveAgentTicket.model_validate(resp.json())
 
+    async def unassign_ticket(self, ticket_id: str) -> LiveAgentTicket:
+        """Remove the ticket's agent. Not in the v3 spec; verified against the
+        live account: {"agentid": ""} alone is rejected (400 "Invalid value for
+        'status'"), while {"agentid": "", "status": "N"} unassigns the ticket
+        (confirmed in the ticket history)."""
+        resp = await self._client.put(
+            f"/tickets/{ticket_id}",
+            headers=self._headers(),
+            json={"agentid": "", "status": "N"},
+        )
+        resp.raise_for_status()
+        return LiveAgentTicket.model_validate(resp.json())
+
     async def list_agents(self) -> List[LiveAgentAgent]:
         """LiveAgent silently paginates GET /agents (confirmed live: a bare
         call returns only the first 10 of 38 agents) so this walks pages

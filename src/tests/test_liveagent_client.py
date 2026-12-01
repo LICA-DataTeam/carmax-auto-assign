@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -111,3 +113,41 @@ async def test_list_agents_respects_max_agent_pages_safety_cap() -> None:
         await client.close()
 
     assert len(agents) == 200
+
+@pytest.mark.anyio
+async def test_unassign_ticket_sends_empty_agentid_with_status_n() -> None:
+    # Verified live: {"agentid": ""} alone gets 400 "Invalid value for 'status'";
+    # {"agentid": "", "status": "N"} unassigns the ticket.
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["method"] = request.method
+        seen["path"] = request.url.path
+        seen["body"] = json.loads(request.content)
+        seen["apikey"] = request.headers.get("apikey")
+        return httpx.Response(200, json={"id": "t1", "agentid": "", "status": "N"})
+
+    client = _client_with_transport(handler)
+    try:
+        ticket = await client.unassign_ticket("abc-123")
+    finally:
+        await client.close()
+
+    assert seen["method"] == "PUT"
+    assert seen["path"] == "/api/v3/tickets/abc-123"
+    assert seen["body"] == {"agentid": "", "status": "N"}
+    assert seen["apikey"] == "test-key"
+    assert ticket.status == "N" and not ticket.agent_id
+
+
+@pytest.mark.anyio
+async def test_unassign_ticket_raises_on_http_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"message": "Invalid value for 'status'"})
+
+    client = _client_with_transport(handler)
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.unassign_ticket("abc-123")
+    finally:
+        await client.close()

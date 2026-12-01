@@ -726,10 +726,12 @@ def test_department_routing_applies_to_reassigned_leads(tmp_path, monkeypatch, l
         [{"agent_key": "shaira"}, {"agent_key": "win"}, {"agent_key": "other"}],
         departments={"2vhsyd6w": {"mode": "team_pool", "agent_keys": ["shaira", "win"], "active": True}},
     )
-    _bot_assign("c1", "shaira")
-    liveagent.tickets["c1"] = _Ticket("N", "shaira", department_id="2vhsyd6w")
+    # Held by a non-owner (e.g. it went to `other` via team_fallback_full_pool):
+    # not an SE lead, so it reassigns - and routing sends it back into the team.
+    _bot_assign("c1", "other")
+    liveagent.tickets["c1"] = _Ticket("N", "other", department_id="2vhsyd6w")
     _sweep()
-    assert liveagent.assigned == [("c1", "win")]  # stays in the team
+    assert liveagent.assigned == [("c1", "shaira")]
 
 
 def test_max_attempts_and_max_age_respected(tmp_path, monkeypatch, liveagent) -> None:
