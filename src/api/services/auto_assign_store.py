@@ -109,6 +109,23 @@ class AutoAssignStore:
         """Take a ticket out of auto-reassign for good (e.g. a person moved it)."""
         raise NotImplementedError
 
+    def annotate_lead(
+        self, conv_code: str, *, lead_kind: str, department_id: Optional[str]
+    ) -> None:
+        """Cache whether the lead is an SE-page lead ("se") or not ("main"), so
+        later sweeps can skip not-yet-due SE leads without a LiveAgent call."""
+        raise NotImplementedError
+
+    def mark_nudge_in_progress(self, conv_code: str, in_progress: bool) -> None:
+        """Set before a nudge unassigns the ticket; cleared once it's assigned
+        back. A sweep that finds it set on an unassigned ticket repairs it."""
+        raise NotImplementedError
+
+    def record_nudge(self, conv_code: str, *, nudge_number: int, now: datetime) -> None:
+        """A nudge finished: same agent, same reassign_count, no daily counts.
+        Resets the clock (last_action_at) for the next nudge interval."""
+        raise NotImplementedError
+
     def try_acquire_reassign_lease(
         self,
         *,
@@ -419,6 +436,34 @@ class FileAutoAssignStore(AutoAssignStore):
             record["release_reason"] = reason
             record["observed_agent_id"] = observed_agent_id
             self._save_state(state)
+
+    def _update_record(self, conv_code: str, fields: Dict[str, object]) -> None:
+        with self._lock:
+            state = self._load_state()
+            record = (state.get("assignments") or {}).get(conv_code)
+            if not record:
+                return
+            record.update(fields)
+            self._save_state(state)
+
+    def annotate_lead(
+        self, conv_code: str, *, lead_kind: str, department_id: Optional[str]
+    ) -> None:
+        self._update_record(conv_code, {"lead_kind": lead_kind, "department_id": department_id})
+
+    def mark_nudge_in_progress(self, conv_code: str, in_progress: bool) -> None:
+        self._update_record(conv_code, {"nudge_in_progress": bool(in_progress)})
+
+    def record_nudge(self, conv_code: str, *, nudge_number: int, now: datetime) -> None:
+        self._update_record(
+            conv_code,
+            {
+                "nudge_count": int(nudge_number),
+                "last_nudge_at": now.isoformat(),
+                "last_action_at": now.isoformat(),
+                "nudge_in_progress": False,
+            },
+        )
 
     def try_acquire_reassign_lease(
         self,
@@ -777,6 +822,27 @@ class FirestoreAutoAssignStore(AutoAssignStore):
                 "status": RELEASED_STATUS,
                 "release_reason": reason,
                 "observed_agent_id": observed_agent_id,
+            },
+            merge=True,
+        )
+
+    def annotate_lead(
+        self, conv_code: str, *, lead_kind: str, department_id: Optional[str]
+    ) -> None:
+        self._assignment_ref(conv_code).set(
+            {"lead_kind": lead_kind, "department_id": department_id}, merge=True
+        )
+
+    def mark_nudge_in_progress(self, conv_code: str, in_progress: bool) -> None:
+        self._assignment_ref(conv_code).set({"nudge_in_progress": bool(in_progress)}, merge=True)
+
+    def record_nudge(self, conv_code: str, *, nudge_number: int, now: datetime) -> None:
+        self._assignment_ref(conv_code).set(
+            {
+                "nudge_count": int(nudge_number),
+                "last_nudge_at": now,
+                "last_action_at": now,
+                "nudge_in_progress": False,
             },
             merge=True,
         )

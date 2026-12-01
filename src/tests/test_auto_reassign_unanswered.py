@@ -195,13 +195,27 @@ def test_store_rejects_reassign_past_limit(monkeypatch, tmp_path) -> None:
 
 @pytest.mark.anyio
 async def test_max_attempts_zero_disables_without_liveagent_calls(monkeypatch, tmp_path, liveagent) -> None:
+    # With SE nudges also off there is nothing to do: no LiveAgent calls at all.
     _setup(tmp_path, monkeypatch, ["a1", "b2"], attempts="0")
+    monkeypatch.setenv("REASSIGN_SE_MAX_NUDGES", "0")
     _bot_assign("c1", "a1", T0)
     liveagent.tickets["c1"] = _Ticket("N", "a1")
     _at(monkeypatch, T0 + timedelta(minutes=30))
     result = await run_auto_reassign()
     assert result["checked"] == 0
     assert liveagent.instances == 0
+
+
+@pytest.mark.anyio
+async def test_max_attempts_zero_never_moves_main_leads_even_with_nudges_on(monkeypatch, tmp_path, liveagent) -> None:
+    # Nudges don't use max_attempts, so the sweep still looks; main leads stay put.
+    _setup(tmp_path, monkeypatch, ["a1", "b2"], attempts="0")
+    _bot_assign("c1", "a1", T0)
+    liveagent.tickets["c1"] = _Ticket("N", "a1")
+    _at(monkeypatch, T0 + timedelta(minutes=30))
+    result = await run_auto_reassign()
+    assert result["reassigned"] == 0
+    assert liveagent.assign_calls == []
 
 
 @pytest.mark.anyio
@@ -243,14 +257,16 @@ async def test_per_run_cap_processes_oldest_first(monkeypatch, tmp_path, liveage
 
 
 @pytest.mark.anyio
-async def test_stale_direct_page_lead_falls_back_to_full_pool(monkeypatch, tmp_path, liveagent) -> None:
+async def test_stale_direct_page_lead_stays_with_its_owner(monkeypatch, tmp_path, liveagent) -> None:
+    # SE-page lead (direct department, still with its own agent): never moved
+    # to another agent - it is nudged on the SE schedule instead.
     _setup(
-        tmp_path, monkeypatch, ["angelo", "o1"],
+        tmp_path, monkeypatch, ["angelo", "o1"], max_age="600",
         departments={"mqemg9w7": {"mode": "direct", "agent_keys": ["angelo"], "active": True}},
     )
     _bot_assign("c1", "angelo", T0)
     liveagent.tickets["c1"] = _Ticket("N", "angelo", department_id="mqemg9w7")
-    _at(monkeypatch, T0 + timedelta(minutes=3))
-    result = await run_auto_reassign()
-    assert result["reassigned"] == 1
-    assert liveagent.assign_calls == [("c1", "o1", "N")]
+    for minute in (3, 10, 29, 31, 45, 60, 90):
+        _at(monkeypatch, T0 + timedelta(minutes=minute))
+        assert (await run_auto_reassign())["reassigned"] == 0
+    assert {agent for _, agent, _ in liveagent.assign_calls} <= {"angelo"}

@@ -41,6 +41,17 @@ class LiveAgentClient:
         resp.raise_for_status()
         return LiveAgentTicket.model_validate(resp.json())
 
+    async def unassign_ticket(self, ticket_id: str) -> LiveAgentTicket:
+        """Remove the ticket's agent (PUT agentid=""). Not documented in the
+        v3 spec - verify on a test ticket before relying on it."""
+        resp = await self._client.put(
+            f"/tickets/{ticket_id}",
+            headers=self._headers(),
+            json={"agentid": ""},
+        )
+        resp.raise_for_status()
+        return LiveAgentTicket.model_validate(resp.json())
+
     async def list_agents(self) -> List[LiveAgentAgent]:
         """LiveAgent silently paginates GET /agents (confirmed live: a bare
         call returns only the first 10 of 38 agents) so this walks pages

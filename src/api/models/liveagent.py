@@ -38,3 +38,6 @@ class AssignTicketRequest(BaseModel):
 
     agent_id: str = Field(alias="agentid")
     status: Optional[str] = None
+    # Full tag-id list for the ticket. LiveAgent's PUT /tickets/{id} takes the
+    # array as-is, so callers must include the tags the ticket already has.
+    tags: Optional[List[str]] = None
