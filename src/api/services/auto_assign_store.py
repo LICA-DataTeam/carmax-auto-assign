@@ -19,6 +19,13 @@ TIMEZONE = "Asia/Manila"
 STATE_ENV = "AUTO_ASSIGN_STATE_PATH"
 STORE_ENV = "AUTO_ASSIGN_STORE"
 FULL_POOL_KEY = "full_pool"
+# Daily maps on daily_state/<date>:
+#   counts             new assignments per agent - the ONLY thing the daily cap
+#                      (agent `max`) counts and enforces
+#   reassigned_counts  leads an agent received via auto-reassign (reporting only;
+#                      never counted toward or blocked by the cap)
+COUNTS_FIELD = "counts"
+REASSIGNED_COUNTS_FIELD = "reassigned_counts"
 # Rotation cursor for the overflow group (group B), kept apart from full_pool.
 OVERFLOW_POOL_KEY = "overflow"
 
@@ -127,7 +134,6 @@ class AutoAssignStore:
         date_key: str,
         next_index: Optional[int],
         max_reassign_count: int,
-        max_assignments: Optional[int],
         pool_key: str = FULL_POOL_KEY,
         now: Optional[datetime] = None,
         extra_cursors: Optional[Dict[str, int]] = None,
@@ -295,6 +301,7 @@ class FileAutoAssignStore(AutoAssignStore):
             return {
                 "last_index": int(cursor.get("last_index", -1)),
                 "counts": dict(day_state.get("counts") or {}),
+                "reassigned_counts": dict(day_state.get(REASSIGNED_COUNTS_FIELD) or {}),
             }
 
     def commit_assignment(
@@ -460,7 +467,6 @@ class FileAutoAssignStore(AutoAssignStore):
         date_key: str,
         next_index: Optional[int],
         max_reassign_count: int,
-        max_assignments: Optional[int],
         pool_key: str = FULL_POOL_KEY,
         now: Optional[datetime] = None,
         extra_cursors: Optional[Dict[str, int]] = None,
@@ -489,16 +495,10 @@ class FileAutoAssignStore(AutoAssignStore):
 
             daily = state.setdefault("daily", {})
             day_state = daily.setdefault(date_key, {"last_index": -1, "counts": {}})
-            counts = day_state.setdefault("counts", {})
-            current_count = int(counts.get(new_agent_id, 0))
-            if max_assignments is not None and current_count >= max_assignments:
-                return {
-                    "status": "no_eligible_agents",
-                    "conv_code": conv_code,
-                    "agent_id": None,
-                    "reason": "quota_reached",
-                }
-            counts[new_agent_id] = current_count + 1
+            # Reassigned leads never touch `counts` (the daily cap) and are
+            # never blocked by it; they're tallied separately for reporting.
+            reassigned = day_state.setdefault(REASSIGNED_COUNTS_FIELD, {})
+            reassigned[new_agent_id] = int(reassigned.get(new_agent_id, 0)) + 1
 
             if next_index is not None:
                 cursor = self._pool_cursor(day_state, pool_key)
@@ -539,8 +539,12 @@ def _daily_updates(
     pool_key: str,
     now: datetime,
     extra_cursors: Optional[Dict[str, int]] = None,
+    count_field: str = COUNTS_FIELD,
 ) -> Dict[str, object]:
     """Payload for txn.set(daily_ref, ..., merge=True).
+
+    `count_field` is the per-agent map to increment: COUNTS_FIELD for new
+    assignments (the daily cap), REASSIGNED_COUNTS_FIELD for auto-reassigns.
 
     Must use NESTED dicts. set(merge=True) does not expand dotted keys, so the
     previous {"counts.<id>": Increment(1)} created a literal top-level field
@@ -550,8 +554,7 @@ def _daily_updates(
     updates: Dict[str, object] = {
         "date": date_key,
         "updated_at": now.isoformat(),
-        # Always counted: one shared daily total per agent across all pools.
-        "counts": {agent_id: firestore.Increment(1)},
+        count_field: {agent_id: firestore.Increment(1)},
     }
     if next_index is not None:
         if pool_key == FULL_POOL_KEY:
@@ -639,7 +642,7 @@ class FirestoreAutoAssignStore(AutoAssignStore):
     def get_daily_state(self, date_key: str, pool_key: str = FULL_POOL_KEY) -> Dict[str, object]:
         snap = self._daily_ref(date_key).get()
         if not snap.exists:
-            return {"last_index": -1, "counts": {}}
+            return {"last_index": -1, "counts": {}, "reassigned_counts": {}}
         state = snap.to_dict() or {}
         if pool_key == FULL_POOL_KEY:
             last_index = int(state.get("last_index", -1))
@@ -649,6 +652,7 @@ class FirestoreAutoAssignStore(AutoAssignStore):
         return {
             "last_index": last_index,
             "counts": dict(state.get("counts") or {}),
+            "reassigned_counts": dict(state.get(REASSIGNED_COUNTS_FIELD) or {}),
         }
 
     def commit_assignment(
@@ -837,7 +841,6 @@ class FirestoreAutoAssignStore(AutoAssignStore):
         date_key: str,
         next_index: Optional[int],
         max_reassign_count: int,
-        max_assignments: Optional[int],
         pool_key: str = FULL_POOL_KEY,
         now: Optional[datetime] = None,
         extra_cursors: Optional[Dict[str, int]] = None,
@@ -869,19 +872,8 @@ class FirestoreAutoAssignStore(AutoAssignStore):
                     "reason": "reassign_limit_reached",
                 }
 
-            day_snap = daily_ref.get(transaction=txn)
-            day_state = day_snap.to_dict() if day_snap.exists else {}
-            counts = dict(day_state.get("counts") or {})
-            if max_assignments is not None:
-                current_count = int(counts.get(new_agent_id, 0))
-                if current_count >= max_assignments:
-                    return {
-                        "status": "no_eligible_agents",
-                        "conv_code": conv_code,
-                        "agent_id": None,
-                        "reason": "quota_reached",
-                    }
-
+            # Reassigned leads never touch `counts` (the daily cap) and are
+            # never blocked by it; they're tallied in reassigned_counts.
             txn.set(
                 daily_ref,
                 _daily_updates(
@@ -892,6 +884,7 @@ class FirestoreAutoAssignStore(AutoAssignStore):
                     pool_key=pool_key,
                     now=current,
                     extra_cursors=extra_cursors,
+                    count_field=REASSIGNED_COUNTS_FIELD,
                 ),
                 merge=True,
             )

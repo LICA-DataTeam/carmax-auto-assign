@@ -366,10 +366,6 @@ async def run_auto_reassign(
                 date_key=str(plan.get("day_key")),
                 next_index=plan.get("next_index"),
                 max_reassign_count=max_attempts,
-                max_assignments=auto_assign.effective_max_assignments(
-                    bypass_quota=bool(plan.get("bypass_quota", False)),
-                    max_assignments=plan.get("max_assignments"),
-                ),
                 pool_key=str(plan.get("pool_key") or "full_pool"),
                 extra_cursors=plan.get("extra_cursors"),
                 now=now,
