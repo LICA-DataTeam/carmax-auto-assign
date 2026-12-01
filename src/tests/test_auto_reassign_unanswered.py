@@ -184,7 +184,7 @@ def test_store_rejects_reassign_past_limit(monkeypatch, tmp_path) -> None:
     _bot_assign("c1", "a1", T0)
     store = get_store()
     kwargs = dict(previous_agent_id="a1", reason="reassign_timeout", date_key="2026-11-27",
-                  next_index=None, max_reassign_count=1, max_assignments=None, now=T0)
+                  next_index=None, max_reassign_count=1, now=T0)
     assert store.commit_reassign(conv_code="c1", new_agent_id="b2", **kwargs)["status"] == "reassigned"
     before = store.get_daily_state("2026-11-27")["counts"]
     again = store.commit_reassign(conv_code="c1", new_agent_id="a1", **kwargs)
